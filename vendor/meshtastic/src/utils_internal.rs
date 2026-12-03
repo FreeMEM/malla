@@ -297,7 +297,7 @@ where
                 source: Box::new(e),
             })
         };
-        let mut read_messages_count = ble_handler.read_fromnum().await?;
+        ble_handler.read_fromnum().await?;
         let mut buf = [0u8; 1024];
         if let Ok(len) = server.read(&mut buf).await {
             ble_handler.write_to_radio(&buf[..len]).await?
@@ -324,13 +324,14 @@ where
             tokio::select!(
                 // Data from device, forward it to the user
                 notification = notification_stream.next() => {
-                    let avail_msg_count = notification.ok_or(InternalStreamError::Eof)?;
-                    for _ in read_messages_count..avail_msg_count {
-                        if let RadioMessage::Packet(packet) = ble_handler.read_from_radio().await? {
-                            server.write(packet.data()).await.map_err(duplex_write_error_fn)?;
-                        }
+                    // Malla: leer hasta vaciar la cola, sin fiarse de la cuenta. FromNum
+                    // es un contador del nodo, no los paquetes pendientes. Si la cuenta
+                    // local arranca desfasada, el bucle original hacía miles de lecturas
+                    // vacías y, mientras, no se enviaba nada al nodo.
+                    let _ = notification.ok_or(InternalStreamError::Eof)?;
+                    while let RadioMessage::Packet(packet) = ble_handler.read_from_radio().await? {
+                        server.write(packet.data()).await.map_err(duplex_write_error_fn)?;
                     }
-                    read_messages_count = avail_msg_count;
                 },
                 // Data from user, forward it to the device
                 from_server = server.read(&mut buf) => {
