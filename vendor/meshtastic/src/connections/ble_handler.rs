@@ -206,6 +206,19 @@ impl BleHandler {
                             // On Linux (BlueZ), `start_scan` may return all peripherals regardless of the filter.
                             // We manually verify the Meshtastic service UUID to filter out unrelated devices.
                             // See: https://github.com/deviceplug/btleplug/tree/master?tab=readme-ov-file#scan-filtering-on-linux-bluez
+                            //
+                            // Malla: mirar primero los UUID que BlueZ ya conoce del nodo
+                            // (anunciados o guardados al emparejar). Sin conexión,
+                            // `discover_services` deja la lista de servicios vacía y el
+                            // nodo se descartaba aunque estuviera anunciándose.
+                            let advertised = matches!(
+                                peripheral.properties().await,
+                                Ok(Some(props)) if props.services.contains(&MSH_SERVICE)
+                            );
+                            if advertised {
+                                available_peripherals.push((peripheral, adapter.clone()));
+                                continue;
+                            }
                             match peripheral.discover_services().await {
                                 Ok(()) => {
                                     if peripheral.services().iter().any(|s| s.uuid == MSH_SERVICE) {
