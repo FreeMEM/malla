@@ -288,6 +288,28 @@ pub fn now() -> u32 {
         .unwrap_or(0)
 }
 
+/// Tiempo que un mensaje propio puede estar sin confirmar. La radio suele avisar
+/// antes (confirmación o "nadie confirmó"), pero si ese aviso se pierde, por
+/// ejemplo porque se cortó la conexión, el mensaje se quedaría "Enviando" siempre.
+pub const PLAZO_CONFIRMACION: u32 = 5 * 60;
+
+/// Da por no confirmados los mensajes pendientes que pasaron del plazo. Quedan
+/// como fallidos, con la opción de reenviarlos. Si la confirmación llega tarde,
+/// el mensaje pasa igualmente a confirmado. Devuelve las conversaciones tocadas.
+pub fn expire_pending(messages: &mut [Msg], now: u32) -> Vec<Conv> {
+    let mut convs = vec![];
+    for m in messages.iter_mut() {
+        if m.delivery == Delivery::Pending && now.saturating_sub(m.time) >= PLAZO_CONFIRMACION {
+            m.delivery = Delivery::Failed;
+            m.error = Some("Sin confirmar: no sé si llegó".into());
+            if !convs.contains(&m.conv) {
+                convs.push(m.conv);
+            }
+        }
+    }
+    convs
+}
+
 pub fn hw_name(v: i32) -> String {
     protobufs::HardwareModel::try_from(v)
         .map(|h| h.as_str_name().to_string())
@@ -327,4 +349,35 @@ pub fn fmt_distance(m: f64) -> String {
 pub fn compass(deg: f64) -> &'static str {
     const P: [&str; 8] = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
     P[(((deg + 22.5) % 360.0) / 45.0) as usize % 8]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(time: u32, delivery: Delivery) -> Msg {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "conv": {"Channel": 0}, "from": 7, "text": "hola",
+            "time": time, "delivery": delivery,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pendiente_viejo_pasa_a_no_confirmado() {
+        let ahora = 10_000;
+        let mut ms = vec![
+            msg(ahora - PLAZO_CONFIRMACION, Delivery::Pending),
+            msg(ahora - 10, Delivery::Pending),
+            msg(0, Delivery::Acked),
+            msg(0, Delivery::Incoming),
+        ];
+        assert_eq!(expire_pending(&mut ms, ahora), vec![Conv::Channel(0)]);
+        assert_eq!(ms[0].delivery, Delivery::Failed);
+        assert!(ms[0].error.is_some());
+        assert_eq!(ms[1].delivery, Delivery::Pending);
+        assert_eq!(ms[2].delivery, Delivery::Acked);
+        assert_eq!(ms[3].delivery, Delivery::Incoming);
+        assert!(expire_pending(&mut ms, ahora).is_empty());
+    }
 }

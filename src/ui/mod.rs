@@ -488,6 +488,9 @@ pub fn build(gapp: &adw::Application, cmd: UnboundedSender<Command>, ev: async_c
             if a.settings_dirty.replace(false) {
                 a.rebuild_settings();
             }
+            if ticks % 15 == 1 {
+                a.expire_pending();
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -741,6 +744,21 @@ impl App {
 
     fn save(&self) {
         store::save(&mut self.st.borrow_mut().saved);
+    }
+
+    /// Pasa a "no confirmado" lo que lleva demasiado tiempo enviándose.
+    fn expire_pending(self: &Rc<Self>) {
+        let (changed, current) = {
+            let mut st = self.st.borrow_mut();
+            (crate::model::expire_pending(&mut st.saved.messages, now()), st.current)
+        };
+        if changed.is_empty() {
+            return;
+        }
+        self.save();
+        if current.is_some_and(|c| changed.contains(&c)) {
+            self.rebuild_messages();
+        }
     }
 
     fn banner_clicked(self: &Rc<Self>) {
