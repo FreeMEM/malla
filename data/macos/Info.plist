@@ -6,8 +6,8 @@
   <key>CFBundleIdentifier</key><string>es.freemem.Malla</string>
   <key>CFBundleName</key><string>Malla</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>0.3.0</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>0.3.1</string>
+  <key>CFBundleShortVersionString</key><string>0.3.1</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>Malla usa Bluetooth para conectarse a tu nodo Meshtastic.</string>

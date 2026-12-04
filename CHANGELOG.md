@@ -1,5 +1,21 @@
 # Historial de cambios
 
+## 0.3.1 (4 de diciembre de 2026)
+
+**Arreglos**
+- Bluetooth: Malla no encontraba el nodo aunque estuviera encendido y cerca, y decía
+  "no encuentro el nodo". Ahora vale también lo que el Bluetooth del ordenador ya sabe
+  del nodo por su anuncio o por el emparejado.
+- Bluetooth: tras conectar, los mensajes enviados se quedaban en "Enviando" y no salían.
+  Malla se pasaba el rato haciendo lecturas vacías y no le llegaba a escribir al nodo.
+- Un mensaje propio que nadie confirma en 5 minutos queda como "Sin confirmar" y se
+  puede reenviar, en vez de quedarse en "Enviando" para siempre.
+- Malla ya no crece sin parar en memoria: los mensajes, mapas y menús que se quitan de
+  la pantalla se liberan (de educollado, PR #2).
+
+**macOS**
+- Compila y arranca en macOS con Apple Silicon (de JaviTecH, PR #1).
+
 ## 0.3.0 (9 de noviembre de 2026)
 
 Funciones que tenían otros clientes de escritorio, como MeshApp, y le faltaban a Malla.

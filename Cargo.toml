@@ -1,6 +1,6 @@
 [package]
 name = "malla"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "Cliente de escritorio Meshtastic para Linux (GTK4 + libadwaita)"
 license = "GPL-3.0-only"
