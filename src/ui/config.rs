@@ -492,7 +492,9 @@ impl App {
                         }),
                     };
                     match msg {
-                        Ok(m) => a.admin(vec![m]),
+                        Ok(m) => {
+                            a.admin(vec![m]);
+                        }
                         Err(e) => a.toast(&format!("No se pudo preparar la configuración: {e}")),
                     }
                 });

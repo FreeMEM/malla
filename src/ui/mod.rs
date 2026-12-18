@@ -32,6 +32,8 @@ use format::*;
 /// Límite de texto de un mensaje, igual que las apps oficiales.
 const MAX_BYTES: usize = 200;
 const MAX_LOG: usize = 1000;
+/// Cuánto se esperan los guardados para agruparlos.
+const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 const CSS: &str = r#"
 .bubble { padding: 6px 10px; border-radius: 12px; background: alpha(@view_fg_color, 0.07); }
@@ -263,6 +265,8 @@ pub struct App {
     tray_last: Cell<Option<tray::Status>>,
     start_hidden: Cell<bool>,
     gapp: adw::Application,
+    /// Hay un guardado programado (se agrupan los de los próximos segundos).
+    save_pending: Cell<bool>,
 }
 
 fn args_have(flag: &str) -> bool {
@@ -281,7 +285,8 @@ pub fn build(gapp: &adw::Application, cmd: UnboundedSender<Command>, ev: async_c
         gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
-    let mut st = State { saved: store::load(), ..Default::default() };
+    let (saved, load_notice) = store::load();
+    let mut st = State { saved, ..Default::default() };
     st.current = st.convs().first().copied();
     apply_theme(&st.saved.prefs.theme);
 
@@ -389,6 +394,7 @@ pub fn build(gapp: &adw::Application, cmd: UnboundedSender<Command>, ev: async_c
         tray_last: Cell::new(None),
         start_hidden: Cell::new(start_hidden),
         gapp: gapp.clone(),
+        save_pending: Cell::new(false),
     });
 
     app.setup_actions();
@@ -438,12 +444,12 @@ pub fn build(gapp: &adw::Application, cmd: UnboundedSender<Command>, ev: async_c
         app.w.window.connect_default_height_notify(move |w| r(w));
         app.w.window.connect_maximized_notify(move |w| remember(w));
         let a = app.clone();
-        gapp.connect_shutdown(move |_| a.save());
+        gapp.connect_shutdown(move |_| a.save_now());
 
         // Con bandeja, cerrar la ventana solo la esconde, como Telegram.
         let a = app.clone();
         app.w.window.connect_close_request(move |w| {
-            a.save();
+            a.save_now();
             if a.tray_ok.get() {
                 w.set_visible(false);
                 glib::Propagation::Stop
@@ -463,6 +469,19 @@ pub fn build(gapp: &adw::Application, cmd: UnboundedSender<Command>, ev: async_c
     }
     if app.st.borrow().saved.prefs.check_updates && !store::is_demo() {
         app.check_updates();
+    }
+    // estado.json no se pudo leer: que la persona lo sepa (no se cierra solo).
+    if let Some(n) = load_notice {
+        let t = adw::Toast::builder().title(glib::markup_escape_text(&n.title)).button_label("Mostrar").timeout(0).build();
+        let w = app.w.window.clone();
+        t.connect_button_clicked(move |_| {
+            gtk::FileLauncher::new(Some(&gio::File::for_path(&n.path))).open_containing_folder(
+                Some(&w),
+                gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
+        app.w.toasts.add_toast(t);
     }
 
     // Eventos de la radio.
@@ -706,12 +725,15 @@ impl App {
         let _ = self.cmd.send(c);
     }
 
-    fn admin(&self, list: Vec<protobufs::admin_message::PayloadVariant>) {
+    /// Manda órdenes de administración al nodo. Devuelve si salieron: sin conexión
+    /// avisa y devuelve false, y quien llama no debe cambiar la pantalla.
+    fn admin(&self, list: Vec<protobufs::admin_message::PayloadVariant>) -> bool {
         if !self.st.borrow().connected {
             self.toast("No hay conexión con el nodo");
-            return;
+            return false;
         }
         self.send_cmd(Command::Admin(list));
+        true
     }
 
     fn toast(&self, text: &str) {
@@ -742,8 +764,25 @@ impl App {
         });
     }
 
-    fn save(&self) {
+    /// Guarda dentro de unos segundos, una sola vez aunque se pida muchas: con mucho
+    /// tráfico, cada mensaje no reescribe estado.json entero.
+    fn save(self: &Rc<Self>) {
+        if self.save_pending.replace(true) {
+            return;
+        }
+        let a = self.clone();
+        glib::timeout_add_local_once(SAVE_DELAY, move || {
+            if a.save_pending.replace(false) {
+                store::save(&mut a.st.borrow_mut().saved);
+            }
+        });
+    }
+
+    /// Guarda ya y espera a que esté en disco (al cerrar).
+    fn save_now(&self) {
+        self.save_pending.set(false);
         store::save(&mut self.st.borrow_mut().saved);
+        store::flush();
     }
 
     /// Pasa a "no confirmado" lo que lleva demasiado tiempo enviándose.

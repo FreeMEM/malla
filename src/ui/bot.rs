@@ -11,6 +11,19 @@ const MAX_AGE: u32 = 120;
 
 const SCOPES: [&str; 3] = ["Solo mensajes directos", "Solo canales", "Directos y canales"];
 
+/// Lo más largo de `s` que cabe en `max` bytes sin partir un carácter (la radio
+/// cuenta bytes: una tilde ocupa 2 y un emoji 4).
+pub(super) fn cut_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Rellena los huecos de la respuesta con datos del mensaje recibido.
 pub(super) fn fill(reply: &str, name: &str, m: &Msg) -> String {
     reply
@@ -53,7 +66,7 @@ impl App {
             let name = st.nodes.get(&m.from).map(|n| n.short()).unwrap_or_else(|| st.name_of(m.from));
             fill(&reply, &name, m)
         };
-        let text: String = reply.chars().take(200).collect();
+        let text = cut_bytes(&reply, MAX_BYTES).to_string();
         self.send_cmd(Command::SendText { conv: m.conv, text, reply_id: Some(m.id), emoji: false });
     }
 
@@ -179,6 +192,19 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorte_en_bytes_sin_partir_caracteres() {
+        assert_eq!(cut_bytes("hola", 200), "hola");
+        // 150 «á» son 150 caracteres pero 300 bytes.
+        let largo = "á".repeat(150);
+        let r = cut_bytes(&largo, MAX_BYTES);
+        assert_eq!(r.len(), 200);
+        assert_eq!(r.chars().count(), 100);
+        // Un emoji (4 bytes) que no cabe entero se deja fuera.
+        let e = format!("{}📡", "a".repeat(198));
+        assert_eq!(cut_bytes(&e, MAX_BYTES), "a".repeat(198));
+    }
 
     fn msg(text: &str, conv: Conv) -> Msg {
         Msg {

@@ -1,7 +1,5 @@
 //! Pestaña Ajustes: tu nodo, canales, radio, módulos, administración y la app.
 
-use std::io::Read;
-
 use base64::Engine;
 use meshtastic::Message as _;
 
@@ -28,12 +26,12 @@ fn page_with(title: &str, content: &impl IsA<gtk::Widget>, end: Option<&gtk::But
     adw::NavigationPage::builder().title(title).child(&tv).build()
 }
 
-fn random_key() -> Vec<u8> {
+/// Clave AES-256 al azar para un canal. Si el sistema no da azar, error: nunca una
+/// clave a ceros o a medias.
+fn random_key() -> Result<Vec<u8>, String> {
     let mut k = vec![0u8; 32];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut k);
-    }
-    k
+    getrandom::fill(&mut k).map_err(|e| e.to_string())?;
+    Ok(k)
 }
 
 fn psk_desc(psk: &[u8]) -> &'static str {
@@ -174,7 +172,11 @@ impl App {
             .description("La configuración del nodo en un fichero JSON, para guardarla o pasarla a otro nodo.")
             .build();
         let rows: [(&str, &str, u8); 3] = [
-            ("Guardar una copia completa…", "Todo: radio, módulos, canales con sus claves y tu usuario", 0),
+            (
+                "Guardar una copia completa…",
+                "Todo, sin cifrar: claves de los canales, clave WiFi, contraseña de MQTT y la clave privada del nodo",
+                0,
+            ),
             ("Guardar una plantilla…", "Sin tu nombre, sin claves y sin canales, para compartirla", 1),
             ("Cargar desde un fichero…", "Aplica al nodo la configuración de una copia", 2),
         ];
@@ -182,7 +184,17 @@ impl App {
             let r = nav_row(t, sub);
             let a = self.clone();
             r.connect_activated(move |_| match k {
-                0 => a.export_config(false),
+                0 => {
+                    let a2 = a.clone();
+                    a.confirm(
+                        "¿Guardar una copia completa?",
+                        "El fichero no va cifrado y lleva la clave privada de tu nodo y las claves de tus canales. \
+                         Cualquiera que lo tenga puede leer tus canales y hacerse pasar por tu nodo. Guárdalo en un \
+                         sitio seguro y no lo compartas; para compartir, usa la plantilla.",
+                        "Guardar copia",
+                        move || a2.export_config(false),
+                    )
+                }
                 1 => a.export_config(true),
                 _ => a.import_config(),
             });
@@ -222,7 +234,9 @@ impl App {
             r.connect_activated(move |_| {
                 let a2 = a.clone();
                 let p = payload.clone();
-                a.confirm(&format!("¿{t}?"), body, verb, move || a2.admin(vec![(*p).clone()]));
+                a.confirm(&format!("¿{t}?"), body, verb, move || {
+                    a2.admin(vec![(*p).clone()]);
+                });
             });
             g.add(&r);
         }
@@ -281,8 +295,9 @@ impl App {
             u.long_name = l;
             u.short_name = s;
             u.is_licensed = lic.is_active();
-            a.st.borrow_mut().my_user = Some(u.clone());
-            a.admin(vec![P::SetOwner(u)]);
+            if a.admin(vec![P::SetOwner(u.clone())]) {
+                a.st.borrow_mut().my_user = Some(u);
+            }
         });
         page_with("Usuario", &page, Some(&save))
     }
@@ -498,7 +513,9 @@ impl App {
             del.connect_clicked(move |_| {
                 let a2 = a.clone();
                 a.confirm("¿Borrar el canal?", "Dejarás de recibir sus mensajes.", "Borrar", move || {
-                    a2.admin(vec![P::SetChannel(protobufs::Channel { index: index as i32, settings: None, role: 0 })]);
+                    if !a2.admin(vec![P::SetChannel(protobufs::Channel { index: index as i32, settings: None, role: 0 })]) {
+                        return;
+                    }
                     a2.st.borrow_mut().channels_full.remove(&index);
                     a2.st.borrow_mut().channels.remove(&index);
                     a2.w.settings_nav.pop();
@@ -517,7 +534,13 @@ impl App {
             s.name = name.text().trim().chars().take(11).collect();
             s.psk = match key.selected() {
                 0 => vec![1],
-                1 => random_key(),
+                1 => match random_key() {
+                    Ok(k) => k,
+                    Err(e) => {
+                        a.toast(&format!("No se pudo generar una clave aleatoria: {e}"));
+                        return;
+                    }
+                },
                 2 => vec![],
                 _ => match base64::engine::general_purpose::STANDARD.decode(custom.text().trim()) {
                     Ok(k) if [0, 1, 16, 32].contains(&k.len()) => k,
@@ -535,9 +558,11 @@ impl App {
             s.downlink_enabled = down.is_active();
             s.module_settings = Some(protobufs::ModuleSettings { position_precision: prec.value() as u32, is_muted: muted.is_active() });
             let ch = protobufs::Channel { index: index as i32, settings: Some(s.clone()), role };
-            a.st.borrow_mut().channels_full.insert(index, ch.clone());
+            if !a.admin(vec![P::SetChannel(ch.clone())]) {
+                return;
+            }
+            a.st.borrow_mut().channels_full.insert(index, ch);
             a.st.borrow_mut().channels.insert(index, ChannelInfo { index, name: s.name.clone(), role });
-            a.admin(vec![P::SetChannel(ch)]);
             a.rebuild_convs();
             a.w.settings_nav.pop();
         });
@@ -565,7 +590,9 @@ impl App {
         let remove = gtk::Button::builder().label("Quitar la posición fija").halign(gtk::Align::Center).build();
         remove.add_css_class("pill");
         let a = self.clone();
-        remove.connect_clicked(move |_| a.admin(vec![P::RemoveFixedPosition(true)]));
+        remove.connect_clicked(move |_| {
+            a.admin(vec![P::RemoveFixedPosition(true)]);
+        });
         g.add(&remove);
         page.add(&g);
         let save = gtk::Button::builder().label("Fijar").build();
@@ -851,7 +878,7 @@ impl App {
             let Ok(file) = res else { return };
             let Some(path) = file.path() else { return };
             let text = serde_json::to_string_pretty(&v).unwrap_or_default();
-            match std::fs::write(&path, text) {
+            match write_private(&path, text.as_bytes()) {
                 Ok(()) => a.toast(&format!("Configuración guardada en {}", path.display())),
                 Err(e) => a.toast(&format!("No se pudo guardar: {e}")),
             }
@@ -875,7 +902,9 @@ impl App {
                         "¿Cargar esta configuración?",
                         &format!("Se aplicará al nodo conectado: {resumen}. El nodo se reiniciará."),
                         "Cargar",
-                        move || a2.admin(list.clone()),
+                        move || {
+                            a2.admin(list.clone());
+                        },
                     );
                 }
                 Err(e) => a.toast(&format!("No se pudo leer la copia: {e}")),
@@ -885,6 +914,15 @@ impl App {
 }
 
 /// Lee una copia de Malla y la convierte en las órdenes de administración que la aplican.
+/// Escribe un fichero que solo puede leer la persona (0600), también si ya existía.
+fn write_private(path: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    f.write_all(b)
+}
+
 fn parse_backup(path: &std::path::Path) -> Result<(Vec<P>, String), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -933,6 +971,27 @@ fn parse_backup(path: &std::path::Path) -> Result<(Vec<P>, String), String> {
 mod tests {
     use super::*;
     use protobufs::{config, module_config};
+
+    #[test]
+    fn copia_solo_legible_por_ti() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("malla-prueba-copia-{}.json", std::process::id()));
+        std::fs::write(&p, b"viejo").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&p, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), b"{}");
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn clave_aleatoria_de_verdad() {
+        let a = random_key().unwrap();
+        let b = random_key().unwrap();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(a.iter().any(|&x| x != 0));
+    }
 
     #[test]
     fn copia_ida_y_vuelta() {
