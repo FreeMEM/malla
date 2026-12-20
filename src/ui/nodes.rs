@@ -277,7 +277,9 @@ impl App {
                         &format!("Se borra {name2} de la lista de tu radio. Volverá a aparecer si se le oye de nuevo."),
                         "Quitar",
                         move || {
-                            a2.admin(vec![protobufs::admin_message::PayloadVariant::RemoveByNodenum(num)]);
+                            if !a2.admin(vec![protobufs::admin_message::PayloadVariant::RemoveByNodenum(num)]) {
+                                return;
+                            }
                             a2.st.borrow_mut().nodes.remove(&num);
                             a2.nodes_dirty.set(true);
                         },
@@ -291,7 +293,9 @@ impl App {
 
     pub(super) fn set_favorite(&self, num: u32, on: bool) {
         use protobufs::admin_message::PayloadVariant as P;
-        self.admin(vec![if on { P::SetFavoriteNode(num) } else { P::RemoveFavoriteNode(num) }]);
+        if !self.admin(vec![if on { P::SetFavoriteNode(num) } else { P::RemoveFavoriteNode(num) }]) {
+            return;
+        }
         if let Some(n) = self.st.borrow_mut().nodes.get_mut(&num) {
             n.favorite = on;
         }
@@ -300,7 +304,9 @@ impl App {
 
     pub(super) fn set_ignored(&self, num: u32, on: bool) {
         use protobufs::admin_message::PayloadVariant as P;
-        self.admin(vec![if on { P::SetIgnoredNode(num) } else { P::RemoveIgnoredNode(num) }]);
+        if !self.admin(vec![if on { P::SetIgnoredNode(num) } else { P::RemoveIgnoredNode(num) }]) {
+            return;
+        }
         if let Some(n) = self.st.borrow_mut().nodes.get_mut(&num) {
             n.ignored = on;
         }

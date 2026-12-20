@@ -454,13 +454,15 @@ impl App {
     }
 
     pub(super) fn set_fixed_position(&self, la: f64, lo: f64, alt: i32) {
-        self.admin(vec![protobufs::admin_message::PayloadVariant::SetFixedPosition(protobufs::Position {
+        if !self.admin(vec![protobufs::admin_message::PayloadVariant::SetFixedPosition(protobufs::Position {
             latitude_i: Some((la * 1e7) as i32),
             longitude_i: Some((lo * 1e7) as i32),
             altitude: Some(alt),
             time: now(),
             ..Default::default()
-        })]);
+        })]) {
+            return;
+        }
         let my = self.st.borrow().my;
         if let Some(n) = self.st.borrow_mut().nodes.get_mut(&my) {
             n.lat = Some(la);

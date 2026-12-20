@@ -137,6 +137,12 @@ async fn run(mut cmds: mpsc::UnboundedReceiver<Command>, ui: Ui) {
 
         match step {
             Step::Cmd(None) => break,
+            Step::Cmd(Some(Command::Connect(target))) => {
+                r.wanted = Some(target.clone());
+                r.retries = 0;
+                r.retry_at = None;
+                r.connect(target, &mut cmds).await;
+            }
             Step::Cmd(Some(cmd)) => r.handle_cmd(cmd).await,
             Step::Pkt(Some(p)) => r.handle_from_radio(p),
             Step::Pkt(None) => {
@@ -146,7 +152,7 @@ async fn run(mut cmds: mpsc::UnboundedReceiver<Command>, ui: Ui) {
             Step::Retry => {
                 r.retry_at = None;
                 if let Some(t) = r.wanted.clone() {
-                    r.connect(t).await;
+                    r.connect(t, &mut cmds).await;
                 }
             }
         }
@@ -184,21 +190,55 @@ impl Radio {
         }
     }
 
-    async fn connect(&mut self, target: Target) {
-        if let Some(c) = self.conn.take() {
-            let _ = c.api.disconnect().await;
-        }
-        self.router.my = 0;
-        emit(&self.ui, Event::Connecting(target.clone()));
-        match tokio::time::timeout(Duration::from_secs(40), open(&target)).await {
-            Ok(Ok(c)) => {
-                self.conn = Some(c);
-                self.retries = 0;
-                self.retry_at = None;
-                emit(&self.ui, Event::Connected(target));
+    /// Intenta conectar (hasta 40 s) sin dejar de atender órdenes: Desconectar abandona
+    /// el intento al momento y Conectar a otro nodo empieza con el nuevo.
+    async fn connect(&mut self, mut target: Target, cmds: &mut mpsc::UnboundedReceiver<Command>) {
+        loop {
+            if let Some(c) = self.conn.take() {
+                let _ = c.api.disconnect().await;
             }
-            Ok(Err(e)) => self.schedule_retry(e),
-            Err(_) => self.schedule_retry("El nodo no respondió a tiempo".into()),
+            self.router.my = 0;
+            emit(&self.ui, Event::Connecting(target.clone()));
+            let t = target.clone();
+            let attempt = tokio::time::timeout(Duration::from_secs(40), async move { open(&t).await });
+            tokio::pin!(attempt);
+            let res = loop {
+                tokio::select! {
+                    r = &mut attempt => break Some(r),
+                    cmd = cmds.recv() => match cmd {
+                        // Malla se cierra: se abandona el intento y el bucle principal termina.
+                        None => return,
+                        Some(Command::Disconnect) => {
+                            self.wanted = None;
+                            self.retry_at = None;
+                            self.retries = 0;
+                            emit(&self.ui, Event::Disconnected(None));
+                            return;
+                        }
+                        Some(Command::Connect(t)) => {
+                            self.wanted = Some(t.clone());
+                            self.retries = 0;
+                            self.retry_at = None;
+                            target = t;
+                            break None;
+                        }
+                        Some(_) => emit(&self.ui, Event::Error("Aún conectando con el nodo".into())),
+                    },
+                }
+            };
+            match res {
+                // Otro destino: se suelta el intento a medias y se empieza de nuevo.
+                None => continue,
+                Some(Ok(Ok(c))) => {
+                    self.conn = Some(c);
+                    self.retries = 0;
+                    self.retry_at = None;
+                    emit(&self.ui, Event::Connected(target));
+                }
+                Some(Ok(Err(e))) => self.schedule_retry(e),
+                Some(Err(_)) => self.schedule_retry("El nodo no respondió a tiempo".into()),
+            }
+            return;
         }
     }
 
@@ -218,12 +258,8 @@ impl Radio {
                     emit(&ui, Event::BleDevices(res));
                 });
             }
-            Command::Connect(target) => {
-                self.wanted = Some(target.clone());
-                self.retries = 0;
-                self.retry_at = None;
-                self.connect(target).await;
-            }
+            // Lo atiende run(), que tiene la cola de órdenes para poder cancelar el intento.
+            Command::Connect(_) => {}
             Command::Disconnect => {
                 self.wanted = None;
                 self.retry_at = None;
@@ -318,24 +354,19 @@ impl Radio {
     }
 
     async fn admin(&mut self, list: Vec<admin_message::PayloadVariant>) {
-        use admin_message::PayloadVariant as P;
-        let edits = list.iter().any(|p| {
-            matches!(p, P::SetConfig(_) | P::SetModuleConfig(_) | P::SetChannel(_) | P::SetOwner(_) | P::SetFixedPosition(_))
-        });
-        let mut all = vec![];
-        if edits {
-            all.push(P::BeginEditSettings(true));
-        }
-        all.extend(list);
-        if edits {
-            all.push(P::CommitEditSettings(true));
-        }
-        for p in all {
+        let (all, edits) = admin_plan(list);
+        let total = all.len();
+        for (i, p) in all.into_iter().enumerate() {
             let msg = protobufs::AdminMessage { payload_variant: Some(p), session_passkey: vec![] };
             if !self
                 .send(msg.encode_to_vec(), PortNum::AdminApp, PacketDestination::Local, 0, true, false, false, None, None)
                 .await
             {
+                // No se manda «confirmar edición»: guardaría solo una parte de la
+                // configuración, y el enlace acaba de fallar.
+                if let Some(text) = admin_failure(edits, i, total) {
+                    emit(&self.ui, Event::Error(text));
+                }
                 return;
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -631,6 +662,37 @@ fn ble_error(e: &meshtastic::errors::Error) -> String {
     }
 }
 
+/// Órdenes que se mandan al nodo. Si alguna edita la configuración, todas van entre
+/// «empezar edición» y «confirmar edición», y se devuelve true.
+fn admin_plan(list: Vec<admin_message::PayloadVariant>) -> (Vec<admin_message::PayloadVariant>, bool) {
+    use admin_message::PayloadVariant as P;
+    let edits = list.iter().any(|p| {
+        matches!(p, P::SetConfig(_) | P::SetModuleConfig(_) | P::SetChannel(_) | P::SetOwner(_) | P::SetFixedPosition(_))
+    });
+    if !edits {
+        return (list, false);
+    }
+    let mut all = Vec::with_capacity(list.len() + 2);
+    all.push(P::BeginEditSettings(true));
+    all.extend(list);
+    all.push(P::CommitEditSettings(true));
+    (all, true)
+}
+
+/// Aviso si falla el envío número `failed` (desde 0) de un plan de `total` órdenes.
+/// None si no se quedó nada a medias (no había edición o falló el «empezar»).
+fn admin_failure(edits: bool, failed: usize, total: usize) -> Option<String> {
+    if !edits || failed == 0 {
+        return None;
+    }
+    let changes = total - 2;
+    let sent = (failed - 1).min(changes);
+    Some(format!(
+        "Los cambios de configuración se han quedado a medias (se enviaron {sent} de {changes}) y el nodo \
+         no los ha guardado. Vuelve a conectar y aplícalos otra vez."
+    ))
+}
+
 async fn open(target: &Target) -> Result<Conn, String> {
     let api = StreamApi::new();
     let (rx, api) = match target {
@@ -709,5 +771,33 @@ fn routing_error(code: i32) -> String {
         }
         Ok(e) => e.as_str_name().to_string(),
         Err(_) => format!("Error {code}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use admin_message::PayloadVariant as P;
+
+    #[test]
+    fn ediciones_entre_empezar_y_confirmar() {
+        let (plan, edits) = admin_plan(vec![P::SetOwner(Default::default()), P::SetChannel(Default::default())]);
+        assert!(edits);
+        assert_eq!(plan.len(), 4);
+        assert!(matches!(plan[0], P::BeginEditSettings(true)));
+        assert!(matches!(plan[3], P::CommitEditSettings(true)));
+
+        let (plan, edits) = admin_plan(vec![P::RebootSeconds(5)]);
+        assert!(!edits);
+        assert_eq!(plan.len(), 1);
+    }
+
+    #[test]
+    fn aviso_de_cambios_a_medias() {
+        // Plan: empezar, 3 cambios, confirmar (5 órdenes).
+        assert_eq!(admin_failure(true, 0, 5), None, "si falla el empezar, no queda nada abierto");
+        assert!(admin_failure(true, 2, 5).unwrap().contains("se enviaron 1 de 3"));
+        assert!(admin_failure(true, 4, 5).unwrap().contains("se enviaron 3 de 3"), "falla el confirmar");
+        assert_eq!(admin_failure(false, 0, 1), None, "sin ediciones no hay nada a medias");
     }
 }
