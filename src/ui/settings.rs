@@ -826,12 +826,7 @@ impl App {
             }
             let mut v = serde_json::to_value(c).ok()?;
             if template {
-                if let Some(n) = v.pointer_mut("/payload_variant/network") {
-                    n["wifi_psk"] = serde_json::Value::String(String::new());
-                }
-                if let Some(pos) = v.pointer_mut("/payload_variant/position") {
-                    pos["fixed_position"] = serde_json::Value::Bool(false);
-                }
+                template_config(&mut v);
             }
             config.insert(k.clone(), v);
         }
@@ -839,10 +834,7 @@ impl App {
         for (k, c) in &st.modules {
             let mut v = serde_json::to_value(c).ok()?;
             if template {
-                if let Some(m) = v.pointer_mut("/payload_variant/mqtt") {
-                    m["username"] = serde_json::Value::String(String::new());
-                    m["password"] = serde_json::Value::String(String::new());
-                }
+                template_module(&mut v);
             }
             modules.insert(k.clone(), v);
         }
@@ -977,6 +969,33 @@ impl Copia {
     }
 }
 
+/// Quita de una sección de radio lo que no debe ir en una plantilla: la clave de la WiFi, la
+/// posición fija y el PIN fijo de Bluetooth. Un nodo con "PIN fijo" pasa a "PIN al azar" (lo de
+/// fábrica): con el PIN vacío, quien cargue la plantilla se quedaría con el PIN 000000.
+fn template_config(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    if let Some(n) = v.pointer_mut("/payload_variant/network") {
+        n["wifi_psk"] = Value::String(String::new());
+    }
+    if let Some(pos) = v.pointer_mut("/payload_variant/position") {
+        pos["fixed_position"] = Value::Bool(false);
+    }
+    if let Some(b) = v.pointer_mut("/payload_variant/bluetooth") {
+        b["fixed_pin"] = Value::from(0);
+        if b["mode"] == Value::from(protobufs::config::bluetooth_config::PairingMode::FixedPin as i32) {
+            b["mode"] = Value::from(protobufs::config::bluetooth_config::PairingMode::RandomPin as i32);
+        }
+    }
+}
+
+/// Quita de un módulo lo que no debe ir en una plantilla: el usuario y la contraseña de MQTT.
+fn template_module(v: &mut serde_json::Value) {
+    if let Some(m) = v.pointer_mut("/payload_variant/mqtt") {
+        m["username"] = serde_json::Value::String(String::new());
+        m["password"] = serde_json::Value::String(String::new());
+    }
+}
+
 /// Lee una copia de Malla.
 fn parse_backup(path: &std::path::Path) -> Result<Copia, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -1039,6 +1058,28 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
         assert!(a.iter().any(|&x| x != 0));
+    }
+
+    #[test]
+    fn plantilla_sin_pin_de_bluetooth() {
+        use config::bluetooth_config::PairingMode;
+        let bt = |mode: PairingMode| protobufs::Config {
+            payload_variant: Some(config::PayloadVariant::Bluetooth(config::BluetoothConfig { enabled: true, mode: mode as i32, fixed_pin: 482913 })),
+        };
+        for (antes, despues) in [(PairingMode::FixedPin, PairingMode::RandomPin), (PairingMode::NoPin, PairingMode::NoPin)] {
+            let mut v = serde_json::to_value(bt(antes)).unwrap();
+            template_config(&mut v);
+            assert!(!v.to_string().contains("482913"), "{v}");
+            // Se sigue leyendo como una sección de radio, con el modo que toca.
+            let c: protobufs::Config = serde_json::from_value(v).unwrap();
+            let Some(config::PayloadVariant::Bluetooth(b)) = c.payload_variant else { panic!() };
+            assert_eq!((b.mode, b.fixed_pin, b.enabled), (despues as i32, 0, true));
+        }
+        let mqtt = serde_json::json!({"payload_variant": {"mqtt": {"username": "yo", "password": "secreta", "address": "mqtt.ejemplo"}}});
+        let mut v = mqtt.clone();
+        template_module(&mut v);
+        assert_eq!((v["payload_variant"]["mqtt"]["username"].as_str(), v["payload_variant"]["mqtt"]["password"].as_str()), (Some(""), Some("")));
+        assert_eq!(v["payload_variant"]["mqtt"]["address"], "mqtt.ejemplo");
     }
 
     #[test]

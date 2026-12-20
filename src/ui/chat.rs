@@ -239,7 +239,7 @@ pub(super) fn connect_signals(app: &Rc<App>, x: &ChatExtra) {
             "Borrar",
             move || {
                 a2.st.borrow_mut().saved.messages.retain(|m| m.conv != c);
-                a2.save();
+                a2.save_messages();
                 a2.rebuild_convs();
                 a2.rebuild_messages();
             },
@@ -297,7 +297,7 @@ impl App {
                 && !st.saved.is_muted(m.conv);
             (is_current, incoming, title, sender, notify)
         };
-        self.save();
+        self.save_messages();
         if is_current {
             if m.emoji || m.reply_id.is_some() {
                 self.rebuild_messages();
@@ -840,7 +840,7 @@ impl App {
                 p.popdown();
             }
             a.st.borrow_mut().saved.messages.retain(|x| !(x.id == mm.id && x.from == mm.from && x.conv == mm.conv));
-            a.save();
+            a.save_messages();
             a.rebuild_messages();
             a.rebuild_convs();
         });
