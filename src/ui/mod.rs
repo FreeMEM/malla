@@ -778,6 +778,15 @@ impl App {
         });
     }
 
+    /// Guarda ya, sin esperar a agrupar: para los mensajes y su entrega, que no deben perderse
+    /// si la app se cierra de golpe. Lo escribe el hilo de guardado, así que la interfaz solo
+    /// prepara el JSON; y los mensajes son pocos (la malla va despacio). Lo frecuente (nodos,
+    /// rastros, nombres) sigue con `save`.
+    fn save_messages(&self) {
+        self.save_pending.set(false);
+        store::save(&mut self.st.borrow_mut().saved);
+    }
+
     /// Guarda ya y espera a que esté en disco (al cerrar).
     fn save_now(&self) {
         self.save_pending.set(false);
@@ -794,7 +803,7 @@ impl App {
         if changed.is_empty() {
             return;
         }
-        self.save();
+        self.save_messages();
         if current.is_some_and(|c| changed.contains(&c)) {
             self.rebuild_messages();
         }
@@ -1081,7 +1090,7 @@ impl App {
             }
         };
         if let Some(c) = conv {
-            self.save();
+            self.save_messages();
             if self.st.borrow().current == Some(c) {
                 self.rebuild_messages();
             }
