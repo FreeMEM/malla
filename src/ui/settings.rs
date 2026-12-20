@@ -169,7 +169,7 @@ impl App {
 
         let g = adw::PreferencesGroup::builder()
             .title("Copia de seguridad")
-            .description("La configuración del nodo en un fichero JSON, para guardarla o pasarla a otro nodo.")
+            .description("La configuración del nodo en un fichero JSON, para guardarla o pasar sus ajustes a otro nodo.")
             .build();
         let rows: [(&str, &str, u8); 3] = [
             (
@@ -896,11 +896,23 @@ impl App {
             let Ok(file) = res else { return };
             let Some(path) = file.path() else { return };
             match parse_backup(&path) {
-                Ok((list, resumen)) => {
+                Ok(copia) => {
+                    let mio = Node::id_str(a.st.borrow().my);
+                    let mismo = copia.nodo.as_deref() == Some(mio.as_str());
+                    let (list, resumen) = copia.ordenes(mismo);
+                    if list.is_empty() {
+                        a.toast("La copia solo trae la identidad de otro nodo, y esa no se copia");
+                        return;
+                    }
+                    let aviso = if copia.security.is_some() && !mismo {
+                        " La identidad del nodo (sus claves) no se copia."
+                    } else {
+                        ""
+                    };
                     let a2 = a.clone();
                     a.confirm(
                         "¿Cargar esta configuración?",
-                        &format!("Se aplicará al nodo conectado: {resumen}. El nodo se reiniciará."),
+                        &format!("Se aplicará al nodo conectado: {resumen}.{aviso} El nodo se reiniciará."),
                         "Cargar",
                         move || {
                             a2.admin(list.clone());
@@ -913,7 +925,6 @@ impl App {
     }
 }
 
-/// Lee una copia de Malla y la convierte en las órdenes de administración que la aplican.
 /// Escribe un fichero que solo puede leer la persona (0600), también si ya existía.
 fn write_private(path: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -923,48 +934,85 @@ fn write_private(path: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
     f.write_all(b)
 }
 
-fn parse_backup(path: &std::path::Path) -> Result<(Vec<P>, String), String> {
+/// Una copia de Malla leída: las órdenes que la aplican, con la sección de seguridad aparte.
+struct Copia {
+    /// Nodo del que salió la copia ("!1234abcd"), si lo dice.
+    nodo: Option<String>,
+    owner: Option<protobufs::User>,
+    /// Secciones de radio, sin la de seguridad.
+    config: Vec<protobufs::Config>,
+    /// La sección de seguridad: lleva la clave privada del nodo.
+    security: Option<protobufs::Config>,
+    modules: Vec<protobufs::ModuleConfig>,
+    channels: Vec<protobufs::Channel>,
+}
+
+impl Copia {
+    /// Las órdenes que aplican la copia y su resumen. La seguridad solo va si la copia
+    /// es del mismo nodo (`mismo`): en otro, los dos quedarían con la misma identidad.
+    fn ordenes(&self, mismo: bool) -> (Vec<P>, String) {
+        let mut list = vec![];
+        let mut parts = vec![];
+        if let Some(u) = &self.owner {
+            list.push(P::SetOwner(u.clone()));
+            parts.push("tu usuario".to_string());
+        }
+        let mut n = 0;
+        for c in self.config.iter().chain(self.security.iter().filter(|_| mismo)) {
+            list.push(P::SetConfig(c.clone()));
+            n += 1;
+        }
+        if n > 0 {
+            parts.push(format!("{n} secciones de radio"));
+        }
+        if !self.modules.is_empty() {
+            list.extend(self.modules.iter().cloned().map(P::SetModuleConfig));
+            parts.push(format!("{} módulos", self.modules.len()));
+        }
+        if !self.channels.is_empty() {
+            list.extend(self.channels.iter().cloned().map(P::SetChannel));
+            parts.push(format!("{} canales", self.channels.len()));
+        }
+        (list, parts.join(", "))
+    }
+}
+
+/// Lee una copia de Malla.
+fn parse_backup(path: &std::path::Path) -> Result<Copia, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if v.get("malla_copia").is_none() {
         return Err("no es una copia de Malla".into());
     }
-    let mut list = vec![];
-    let mut parts = vec![];
+    let mut copia = Copia {
+        nodo: v.get("nodo").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map(str::to_string),
+        owner: None,
+        config: vec![],
+        security: None,
+        modules: vec![],
+        channels: vec![],
+    };
     if let Some(o) = v.get("owner").filter(|o| !o.is_null()) {
-        let u: protobufs::User = serde_json::from_value(o.clone()).map_err(|e| format!("usuario: {e}"))?;
-        list.push(P::SetOwner(u));
-        parts.push("tu usuario".to_string());
+        copia.owner = Some(serde_json::from_value(o.clone()).map_err(|e| format!("usuario: {e}"))?);
     }
-    let mut n = 0;
     for (k, c) in v.get("config").and_then(|c| c.as_object()).into_iter().flatten() {
         let c: protobufs::Config = serde_json::from_value(c.clone()).map_err(|e| format!("{k}: {e}"))?;
-        list.push(P::SetConfig(c));
-        n += 1;
-    }
-    if n > 0 {
-        parts.push(format!("{n} secciones de radio"));
-    }
-    let mut n = 0;
-    for (k, c) in v.get("module_config").and_then(|c| c.as_object()).into_iter().flatten() {
-        let c: protobufs::ModuleConfig = serde_json::from_value(c.clone()).map_err(|e| format!("{k}: {e}"))?;
-        list.push(P::SetModuleConfig(c));
-        n += 1;
-    }
-    if n > 0 {
-        parts.push(format!("{n} módulos"));
-    }
-    if let Some(chs) = v.get("channels").and_then(|c| c.as_array()) {
-        for c in chs {
-            let c: protobufs::Channel = serde_json::from_value(c.clone()).map_err(|e| format!("canal: {e}"))?;
-            list.push(P::SetChannel(c));
+        if matches!(c.payload_variant, Some(protobufs::config::PayloadVariant::Security(_))) {
+            copia.security = Some(c);
+        } else {
+            copia.config.push(c);
         }
-        parts.push(format!("{} canales", chs.len()));
     }
-    if list.is_empty() {
+    for (k, c) in v.get("module_config").and_then(|c| c.as_object()).into_iter().flatten() {
+        copia.modules.push(serde_json::from_value(c.clone()).map_err(|e| format!("{k}: {e}"))?);
+    }
+    for c in v.get("channels").and_then(|c| c.as_array()).into_iter().flatten() {
+        copia.channels.push(serde_json::from_value(c.clone()).map_err(|e| format!("canal: {e}"))?);
+    }
+    if copia.ordenes(true).0.is_empty() {
         return Err("la copia está vacía".into());
     }
-    Ok((list, parts.join(", ")))
+    Ok(copia)
 }
 
 #[cfg(test)]
@@ -1022,12 +1070,49 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("copia.json");
         std::fs::write(&f, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-        let (list, resumen) = parse_backup(&f).expect("se lee");
+        let (list, resumen) = parse_backup(&f).expect("se lee").ordenes(false);
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(list.len(), 4, "{resumen}");
         assert!(list.contains(&P::SetConfig(lora)));
         assert!(list.contains(&P::SetModuleConfig(mqtt)));
         assert!(list.contains(&P::SetChannel(ch)));
         assert!(list.contains(&P::SetOwner(user)));
+    }
+
+    #[test]
+    fn copia_de_otro_nodo_sin_su_identidad() {
+        let lora = protobufs::Config {
+            payload_variant: Some(config::PayloadVariant::Lora(config::LoRaConfig { hop_limit: 3, ..Default::default() })),
+        };
+        let sec = protobufs::Config {
+            payload_variant: Some(config::PayloadVariant::Security(config::SecurityConfig {
+                private_key: vec![7; 32],
+                public_key: vec![9; 32],
+                ..Default::default()
+            })),
+        };
+        let v = serde_json::json!({
+            "malla_copia": 1,
+            "tipo": "completa",
+            "nodo": "!1234abcd",
+            "config": { "lora": lora, "security": sec },
+        });
+        let f = std::env::temp_dir().join(format!("malla-prueba-identidad-{}.json", std::process::id()));
+        std::fs::write(&f, serde_json::to_string(&v).unwrap()).unwrap();
+        let copia = parse_backup(&f).expect("se lee");
+        std::fs::remove_file(&f).ok();
+        assert_eq!(copia.nodo.as_deref(), Some("!1234abcd"));
+        let es_seguridad = |p: &P| matches!(p, P::SetConfig(c) if matches!(c.payload_variant, Some(config::PayloadVariant::Security(_))));
+
+        // Otro nodo (o la copia no lo dice): todo menos la seguridad.
+        let (otro, resumen) = copia.ordenes(false);
+        assert!(!otro.iter().any(es_seguridad), "{resumen}");
+        assert!(otro.contains(&P::SetConfig(lora.clone())));
+        assert_eq!(resumen, "1 secciones de radio");
+
+        // El mismo nodo: se restaura entera, con su identidad.
+        let (mismo, _) = copia.ordenes(true);
+        assert!(mismo.contains(&P::SetConfig(sec)));
+        assert!(mismo.contains(&P::SetConfig(lora)));
     }
 }
