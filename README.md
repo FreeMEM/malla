@@ -248,7 +248,8 @@ Opciones de línea de órdenes:
 
 - `empaquetar/deb.sh` crea el `.deb` en un contenedor de Ubuntu 24.04 (podman o docker).
 - `empaquetar/arch.sh` crea el paquete de Arch en un contenedor Arch limpio.
-- `empaquetar/aur/` tiene el `PKGBUILD` de AUR y `publicar.sh`, que lo sube.
+- `empaquetar/aur/` tiene el `PKGBUILD` de AUR y `publicar.sh`, que lo sube cuando haya cuenta
+  en AUR (el registro de cuentas está cerrado; Malla aún no está allí).
 
 ## Gracias a
 
