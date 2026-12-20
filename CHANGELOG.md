@@ -1,5 +1,34 @@
 # Historial de cambios
 
+## 0.3.2 (20 de diciembre de 2026)
+
+**Seguridad**
+- Cargar una copia completa en otro nodo ya no le copia la clave privada del original:
+  los dos nodos ya no acaban con la misma identidad. Si la copia es del mismo nodo, se
+  restaura entera.
+- La plantilla de configuración ya no lleva el PIN de Bluetooth. Un nodo con "PIN fijo"
+  pasa a "PIN al azar", como viene de fábrica.
+- La copia completa avisa de que va sin cifrar y lleva la clave privada del nodo, pide
+  confirmación y se guarda solo legible por ti.
+- El historial (estado.json) y su carpeta solo los puedes leer tú, también si venían
+  más abiertos de antes.
+- La clave al azar de un canal nuevo sale del generador seguro del sistema. Si falla,
+  se avisa y no se guarda el canal.
+
+**Arreglos**
+- Si el historial guardado no se puede leer, se aparta como estado.json.roto-<fecha> y
+  Malla avisa al arrancar, en vez de empezar vacía y pisarlo.
+- Si se corta el enlace a mitad de un cambio de configuración, se avisa de que se quedó
+  a medias, en vez de callarlo.
+- Mientras intenta conectar, Malla atiende Desconectar y Conectar a otro nodo sin
+  esperar a que termine el intento.
+- Las respuestas automáticas se recortan a 200 bytes sin partir letras ni emojis.
+- Sin conexión, ignorar, favorito, quitar nodo, usuario, canales y posición fija ya no
+  cambian la pantalla como si se hubieran aplicado.
+- Con mucho tráfico, el historial ya no se reescribe entero con cada nodo o rastro
+  nuevo: esos guardados se agrupan y se escriben aparte, sin parar la ventana. Los
+  mensajes se siguen guardando al momento.
+
 ## 0.3.1 (4 de diciembre de 2026)
 
 **Arreglos**
